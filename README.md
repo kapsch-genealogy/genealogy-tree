@@ -16,17 +16,17 @@
 
 - **Browse the public tree:**
   View the redacted public tree at
-  <https://kapsch-genealogy.github.io/genealogy-tree/>
+  <https://kapsch-genealogy.github.io/genealogy-tree/viewer/gedcom-viewer.html>
 
 - **Documentation:**
   View the docs at
   <https://kapsch-genealogy.github.io/genealogy-tree/>
 
 - **GEDCOM source data:**
-  See the private GEDCOM files in `ged/`.
-  The hand-edited source of truth is `ged/data.ged`.
+  See the GEDCOM files in `ged/`.
   Do not publish raw GEDCOM files directly unless they have been reviewed
   for living/private individuals.
+  To make edits to the data, contact Steve Kapsch or Denise Case.
 
 ## Developer
 
