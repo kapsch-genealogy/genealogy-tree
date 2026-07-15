@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Family Tree Viewer</title>
+  <meta name="description"
+    content="Interactive GEDCOM family tree viewer with search, expandable branches, and public redacted genealogy data.">
+  <meta name="author" content="Denise Case">
+
+  <link rel="stylesheet" href="styles.css">
+
+  <link rel="shortcut icon" href="../images/favicon_io/favicon.ico" type="image/x-icon">
+  <link rel="apple-touch-icon" sizes="180x180" href="../images/favicon_io/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="../images/favicon_io/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="../images/favicon_io/favicon-16x16.png">
+
+  <link rel="manifest" href="../images/favicon_io/site.webmanifest">
+</head>
+
+<body>
+  <div id="app">
+    <header>
+      <div class="brand">
+        <img src="favicon.ico" alt="Family Tree Icon" width="40" height="40" class="header-icon">
+        <h1>
+          Family Tree
+          <span class="sub">GEDCOM viewer:scroll, click to expand, highlight names</span>
+        </h1>
+      </div>
+      <div class="controls">
+        <select id="root-select" title="Choose starting ancestor"></select>
+
+        <button id="expand-all" title="Expand all" aria-label="Expand all">>> All</button>
+        <button class="ghost" id="collapse-all" title="Collapse all" aria-label="Collapse all">
+          << All</button>
+            <button class="ghost" id="load-file-btn" title="Open .ged file" aria-label="Open .ged file">📂</button>
+            <input type="text" id="search" title="Highlight names" placeholder="Highlight names...">
+
+            <input type="file" id="file-input" accept=".ged,.txt">
+      </div>
+    </header>
+    <div id="main">
+      <svg id="tree-svg"></svg>
+      <div id="panel">
+        <button class="close" id="panel-close" aria-label="Close panel">&times;</button>
+        <h2 id="panel-name"></h2>
+        <div class="row" id="panel-birth"></div>
+        <div class="row" id="panel-death"></div>
+        <div class="row" id="panel-spouse"></div>
+        <div class="row" id="panel-note"></div>
+      </div>
+      <div id="empty-state">
+        <h1 style="font-size:22px;">No tree loaded yet</h1>
+        <p>Loading the public redacted tree from <code>ged/data.ged</code>.
+          You can also open a local <code>.ged</code> file.
+          This viewer never uploads your file anywhere - files are parsed entirely in your browser.</p>
+        <div class="controls" style="justify-content:center;">
+          <button id="empty-load-file" title="Open .ged file" aria-label="Open .ged file">📂</button>
+        </div>
+      </div>
+    </div>
+    <div class="hint">Scroll/pinch to zoom | drag to pan | click node to expand/collapse</div>
+    <footer class="site-footer">
+      <span>352 people | 123 families | 13 generations</span>
+      <span>|</span>
+      <a href="https://hibbing.stlouis.mn.pontemsoftware.com/" target="_blank" rel="noopener noreferrer">Hibbing</a>
+      <span>|</span>
+      <a href="https://github.com/kapsch-genealogy" target="_blank" rel="noopener noreferrer">Org</a>
+      <span>|</span>
+      <a href="https://github.com/kapsch-genealogy/genealogy-tree" target="_blank" rel="noopener noreferrer"
+        aria-label="GitHub repository" title="GitHub repository">
+        <img src="https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png" alt="" class="github-icon">
+      </a>
+    </footer>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+
+  <script>
+    const DEFAULT_GEDCOM_URL = "../ged/data.ged";
+    const DEFAULT_ROOT_ID = "@P01I1@";
+
+    // ---------- GEDCOM PARSER ----------
+
+    function parseGedcom(text) {
+      const lines = text.split(/\r?\n/).filter(l => l.trim().length);
+      const indis = {};
+      const fams = {};
+      let curFamcLink = null;
+      let cur = null;
+      let curType = null;
+      let curSubtag = null;
+
+      for (const raw of lines) {
+        const m = raw.match(/^\s*(\d+)\s+(@\w+@)?\s*([A-Za-z0-9_]+)?\s*(.*)$/);
+        if (!m) continue;
+        const level = parseInt(m[1], 10);
+        const xref = m[2];
+        let tag = m[3] || '';
+        let value = m[4] || '';
+
+        if (level === 0 && xref && tag === 'INDI') {
+          cur = { id: xref, name: '', sex: 'U', birt: '', deat: '', famc: null, famcLinks: [], fams: [], note: '' };
+          indis[xref] = cur; curType = 'INDI'; curSubtag = null; continue;
+        }
+        if (level === 0 && xref && tag === 'FAM') {
+          cur = { id: xref, husb: null, wife: null, chil: [], marr: '' };
+          fams[xref] = cur; curType = 'FAM'; curSubtag = null; continue;
+        }
+        if (level === 0) { cur = null; curType = null; continue; }
+        if (!cur) continue;
+
+        if (curType === 'INDI') {
+          if (level === 1) {
+            curSubtag = tag;
+            curFamcLink = null;
+
+            if (tag === 'NAME') {
+              cur.name = value.replace(/\//g, '').trim();
+            } else if (tag === 'SEX') {
+              cur.sex = value.trim();
+            } else if (tag === 'FAMC') {
+              const famId = (xref || value).trim();
+
+              // Backward-compatible primary family link.
+              if (!cur.famc) cur.famc = famId;
+
+              // Full family-child link list. This supports adopted, birth,
+              // foster, and multiple parent-family relationships.
+              curFamcLink = {
+                famId,
+                pedi: ''
+              };
+              cur.famcLinks.push(curFamcLink);
+            } else if (tag === 'FAMS') {
+              cur.fams.push((xref || value).trim());
+            } else if (tag === 'NOTE') {
+              cur.note = (cur.note ? cur.note + ' ' : '') + value.trim();
+            }
+          } else if (level === 2) {
+            if (tag === 'DATE') {
+              if (curSubtag === 'BIRT') cur.birt = value.trim();
+              else if (curSubtag === 'DEAT') cur.deat = value.trim();
+            } else if (tag === 'PEDI' && curFamcLink) {
+              curFamcLink.pedi = value.trim().toLowerCase();
+            }
+          }
+        } else if (curType === 'FAM') {
+          if (level === 1) {
+            curSubtag = tag;
+            if (tag === 'HUSB') cur.husb = (xref || value).trim();
+            else if (tag === 'WIFE') cur.wife = (xref || value).trim();
+            else if (tag === 'CHIL') cur.chil.push((xref || value).trim());
+          } else if (level === 2) {
+            if (tag === 'DATE' && curSubtag === 'MARR') cur.marr = value.trim();
+          }
+        }
+      }
+      return { indis, fams };
+    }
+
+    // ---------- BUILD HIERARCHY ----------
+
+    function buildHierarchy(indis, fams, rootId) {
+      const seen = new Set();
+
+      function nodeFor(id) {
+        const p = indis[id];
+        if (!p) return null;
+
+        const spouseNames = [];
+        const childIds = [];
+
+        for (const fid of p.fams) {
+          const f = fams[fid];
+          if (!f) continue;
+
+          const spouseId = f.husb === id ? f.wife : f.husb;
+          if (spouseId && indis[spouseId]) spouseNames.push(indis[spouseId].name);
+
+          for (const cid of f.chil) {
+            if (!childIds.includes(cid)) childIds.push(cid);
+          }
+        }
+
+        const node = {
+          id: p.id,
+          name: p.name || '(unknown)',
+          sex: p.sex,
+          birt: p.birt,
+          deat: p.deat,
+          note: p.note,
+          spouse: spouseNames.join(', '),
+          children: []
+        };
+
+        if (seen.has(id)) return node;
+        seen.add(id);
+
+        for (const cid of childIds) {
+          const c = nodeFor(cid);
+          if (c) node.children.push(c);
+        }
+
+        return node;
+      }
+
+      return nodeFor(rootId);
+    }
+
+    function findRootCandidates(indis) {
+      const withNoParents = Object.values(indis).filter((p) => {
+        return !p.famcLinks || p.famcLinks.length === 0;
+      });
+
+      return withNoParents.length ? withNoParents : Object.values(indis);
+    }
+
+    // ---------- D3 RENDER ----------
+
+    let svg, gRoot, zoomBehavior, currentRootData, treeLayout;
+    let currentTransform = d3.zoomIdentity;
+    const width0 = 1200, height0 = 800;
+
+    function initSvg() {
+      d3.select('#tree-svg').selectAll('*').remove();
+      svg = d3.select('#tree-svg');
+      gRoot = svg.append('g');
+      currentTransform = d3.zoomIdentity;
+
+      zoomBehavior = d3.zoom().scaleExtent([0.15, 3]).on('zoom', (ev) => {
+        currentTransform = ev.transform;
+        gRoot.attr('transform', ev.transform);
+      });
+
+      svg.call(zoomBehavior);
+    }
+
+    function fitVisibleTree(options = {}) {
+      if (!svg || !gRoot) return;
+
+      const svgNode = svg.node();
+      const gNode = gRoot.node();
+
+      if (!svgNode || !gNode) return;
+
+      const svgBox = svgNode.getBoundingClientRect();
+      const treeBox = gNode.getBBox();
+
+      if (!svgBox.width || !svgBox.height || !treeBox.width || !treeBox.height) return;
+
+      const rootXFraction = options.rootXFraction ?? 0.10;
+      const minScale = options.minScale ?? 0.45;
+      const maxScale = options.maxScale ?? 1;
+
+      const fitScale = Math.min(
+        svgBox.width / (treeBox.width + 80),
+        svgBox.height / (treeBox.height + 80)
+      );
+
+      const scale = Math.min(maxScale, Math.max(minScale, fitScale));
+
+      // Keep the root/opening dot near the left, not centered.
+      const x = svgBox.width * rootXFraction;
+
+      // Center the visible tree vertically.
+      const y = (svgBox.height - treeBox.height * scale) / 2 - treeBox.y * scale;
+
+      svg
+        .transition()
+        .duration(250)
+        .call(
+          zoomBehavior.transform,
+          d3.zoomIdentity.translate(x, y).scale(scale)
+        );
+    }
+
+
+    function fitExpandedTree() {
+      if (!svg || !gRoot) return;
+
+      const svgNode = svg.node();
+      const gNode = gRoot.node();
+
+      if (!svgNode || !gNode) return;
+
+      const svgBox = svgNode.getBoundingClientRect();
+      const treeBox = gNode.getBBox();
+
+      if (!svgBox.width || !svgBox.height || !treeBox.width || !treeBox.height) return;
+
+      const fitScale = Math.min(
+        svgBox.width / (treeBox.width + 80),
+        svgBox.height / (treeBox.height + 80)
+      );
+
+      // Expanded-all should zoom out some, but not become microscopic.
+      const scale = Math.min(0.75, Math.max(0.32, fitScale));
+
+      // Keep the root/opening dot near the left.
+      const x = svgBox.width * 0.08;
+
+      // For a very tall expanded tree, do NOT center the whole tree vertically.
+      // Put the root/opening dot in the upper readable area.
+      const y = svgBox.height * 0.22;
+
+      svg
+        .transition()
+        .duration(250)
+        .call(
+          zoomBehavior.transform,
+          d3.zoomIdentity.translate(x, y).scale(scale)
+        );
+    }
+
+
+    function keepNodeInView(d) {
+      if (!svg || !d) return;
+
+      const svgNode = svg.node();
+      if (!svgNode) return;
+
+      const svgBox = svgNode.getBoundingClientRect();
+      if (!svgBox.width || !svgBox.height) return;
+
+      const padding = 80;
+      const k = currentTransform.k || 1;
+
+      const screenX = currentTransform.applyX(d.y);
+      const screenY = currentTransform.applyY(d.x);
+
+      let dx = 0;
+      let dy = 0;
+
+      if (screenX < padding) {
+        dx = padding - screenX;
+      } else if (screenX > svgBox.width - padding) {
+        dx = svgBox.width - padding - screenX;
+      }
+
+      if (screenY < padding) {
+        dy = padding - screenY;
+      } else if (screenY > svgBox.height - padding) {
+        dy = svgBox.height - padding - screenY;
+      }
+
+      if (dx === 0 && dy === 0) return;
+
+      svg
+        .transition()
+        .duration(250)
+        .call(
+          zoomBehavior.transform,
+          d3.zoomIdentity
+            .translate(currentTransform.x + dx, currentTransform.y + dy)
+            .scale(k)
+        );
+    }
+
+    function afterTreeUpdate(callback) {
+      window.setTimeout(() => {
+        requestAnimationFrame(callback);
+      }, window.__initialRenderDone ? 350 : 0);
+    }
+
+
+    function renderTree(rootData) {
+      document.getElementById('empty-state').classList.add('hidden');
+      initSvg();
+      const root = d3.hierarchy(rootData);
+      root.x0 = height0 / 2; root.y0 = 0;
+      root.descendants().forEach(d => { d._children = null; });
+
+      treeLayout = d3.tree().nodeSize([54, 220]);
+
+      function collapse(d) {
+        if (d.children) { d._children = d.children; d._children.forEach(collapse); d.children = null; }
+      }
+      // start with first two generations expanded
+      root.children && root.children.forEach(c => { if (c.children) { c._children = c.children; c.children.forEach(collapse); } });
+
+      window.__initialRenderDone = false;
+
+      update(root, root);
+
+      requestAnimationFrame(() => {
+        fitVisibleTree({
+          minScale: 0.55,
+          maxScale: 1,
+          rootXFraction: 0.10
+        });
+        window.__initialRenderDone = true;
+      });
+
+      function update(source, rootNode) {
+        treeLayout(rootNode);
+        const nodes = rootNode.descendants();
+        const links = rootNode.links();
+
+        const link = gRoot.selectAll('path.link').data(links, d => d.target.data.id);
+        link.exit().remove();
+        link.enter().append('path').attr('class', 'link')
+          .merge(link)
+          .attr('d', d3.linkHorizontal().x(d => d.y).y(d => d.x));
+
+        const node = gRoot.selectAll('g.node').data(nodes, d => d.data.id);
+        const nodeEnter = node.enter().append('g')
+          .attr('class', d => 'node ' + (d.data.sex === 'M' ? 'male' : d.data.sex === 'F' ? 'female' : 'unknown') + (d === rootNode ? ' root' : ''))
+          .attr('transform', d => `translate(${source.y0 || 0},${source.x0 || 0})`)
+          .on('click', (ev, d) => nodeClicked(d, rootNode));
+
+        nodeEnter.append('circle').attr('r', 7);
+        nodeEnter.append('text').attr('class', 'name').attr('dy', '-0.9em').attr('x', 12).text(d => d.data.name);
+        nodeEnter.append('text').attr('class', 'dates').attr('dy', '0.9em').attr('x', 12)
+          .text(d => [d.data.birt, d.data.deat].filter(Boolean).map((v, i) => i === 0 ? `b. ${v}` : `d. ${v}`).join('  '));
+
+        const nodeUpdate = nodeEnter.merge(node);
+        nodeUpdate
+          .transition()
+          .duration(window.__initialRenderDone ? 300 : 0)
+          .attr('transform', d => `translate(${d.y},${d.x})`);
+        nodeUpdate.select('circle').attr('r', d => d._children ? 8 : 6.5)
+          .attr('stroke-dasharray', d => d._children ? '2,1' : null);
+
+        node.exit().transition().duration(200)
+          .attr('transform', d => `translate(${source.y},${source.x})`).remove();
+
+        nodes.forEach(d => { d.x0 = d.x; d.y0 = d.y; });
+        window.__currentUpdate = () => update(rootNode, rootNode);
+        window.__currentRootNode = rootNode;
+      }
+
+      function nodeClicked(d, rootNode) {
+        if (d.children) { d._children = d.children; d.children = null; }
+        else if (d._children) { d.children = d._children; d._children = null; }
+
+        update(d, rootNode);
+
+        afterTreeUpdate(() => {
+          keepNodeInView(d);
+        });
+
+        showPanel(d.data);
+      }
+
+      window.__setAll = (expand) => {
+        function walk(d) {
+          if (expand) {
+            if (d._children) {
+              d.children = d._children;
+              d._children = null;
+            }
+          } else {
+            if (d.children) {
+              d._children = d.children;
+              d.children = null;
+            }
+          }
+
+          (d.children || d._children || []).forEach(walk);
+        }
+
+        walk(root);
+        update(root, root);
+
+        afterTreeUpdate(() => {
+          if (expand) {
+            fitExpandedTree();
+          } else {
+            fitVisibleTree({
+              minScale: 0.70,
+              maxScale: 1,
+              rootXFraction: 0.10
+            });
+          }
+        });
+      };
+
+      window.__searchName = (q) => {
+        q = q.trim().toLowerCase();
+        gRoot.selectAll('g.node').classed('dim', false).classed('match', false);
+        if (!q) return;
+        gRoot.selectAll('g.node')
+          .classed('dim', d => !d.data.name.toLowerCase().includes(q))
+          .classed('match', d => d.data.name.toLowerCase().includes(q));
+      };
+    }
+
+    function showPanel(d) {
+      document.getElementById('panel').classList.add('open');
+      document.getElementById('panel-name').textContent = d.name;
+      document.getElementById('panel-birth').innerHTML = d.birt ? `<b>Born</b> ${d.birt}` : '';
+      document.getElementById('panel-death').innerHTML = d.deat ? `<b>Died</b> ${d.deat}` : '';
+      document.getElementById('panel-spouse').innerHTML = d.spouse ? `<b>Spouse</b> ${d.spouse}` : '';
+      document.getElementById('panel-note').innerHTML = d.note ? `<b>Note</b> ${d.note}` : '';
+    }
+
+    // ---------- WIRING ----------
+    let parsedData = null;
+
+    function loadFromText(text) {
+      parsedData = parseGedcom(text);
+
+      const allPeople = Object.values(parsedData.indis);
+      const rootCandidates = findRootCandidates(parsedData.indis);
+
+      const defaultRoot =
+        parsedData.indis[DEFAULT_ROOT_ID] ||
+        allPeople.find((p) => p.name === "Guillaume Cluseau") ||
+        rootCandidates[0] ||
+        allPeople[0];
+
+      const sel = document.getElementById('root-select');
+      sel.innerHTML = '';
+
+      allPeople
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .forEach((p) => {
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          opt.textContent = p.name || p.id;
+          opt.selected = defaultRoot && p.id === defaultRoot.id;
+          sel.appendChild(opt);
+        });
+
+      if (defaultRoot) {
+        const rootData = buildHierarchy(parsedData.indis, parsedData.fams, defaultRoot.id);
+        currentRootData = rootData;
+        renderTree(rootData);
+      }
+    }
+
+    async function loadDefaultGedcom() {
+      const emptyState = document.getElementById('empty-state');
+
+      try {
+        const response = await fetch(DEFAULT_GEDCOM_URL, { cache: "no-cache" });
+
+        if (!response.ok) {
+          throw new Error(`${response.status} ${response.statusText}`);
+        }
+
+        const text = await response.text();
+
+        if (!text.includes("0 HEAD") || !text.includes("0 TRLR")) {
+          throw new Error("Default GEDCOM file does not look like a valid GEDCOM file.");
+        }
+
+        loadFromText(text);
+      } catch (err) {
+        console.warn(`Could not auto-load ${DEFAULT_GEDCOM_URL}:`, err);
+
+        emptyState.classList.remove('hidden');
+        emptyState.querySelector('p').innerHTML = `
+      The default public tree file <code>${DEFAULT_GEDCOM_URL}</code> could not be loaded.
+      You can still open a local <code>.ged</code> file, or load the small sample.
+      This viewer never uploads your file anywhere &mdash; files are parsed entirely in your browser.
+    `;
+      }
+    }
+
+    document.getElementById("load-file-btn").addEventListener("click", () => {
+      document.getElementById("file-input").click();
+    });
+
+    document.getElementById('root-select').addEventListener('change', (e) => {
+      const rootData = buildHierarchy(parsedData.indis, parsedData.fams, e.target.value);
+      currentRootData = rootData;
+      renderTree(rootData);
+      document.getElementById('panel').classList.remove('open');
+    });
+
+    document.getElementById('search').addEventListener('input', (e) => {
+      if (window.__searchName) window.__searchName(e.target.value);
+    });
+
+    document.getElementById('expand-all').addEventListener('click', () => window.__setAll && window.__setAll(true));
+    document.getElementById('collapse-all').addEventListener('click', () => window.__setAll && window.__setAll(false));
+    document.getElementById('panel-close').addEventListener('click', () => document.getElementById('panel').classList.remove('open'));
+
+    function wireFileLoad(btnId) {
+      document.getElementById(btnId).addEventListener('click', () => document.getElementById('file-input').click());
+    }
+    wireFileLoad('load-file-btn');
+    wireFileLoad('empty-load-file');
+
+    document.getElementById('file-input').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => loadFromText(ev.target.result);
+      reader.readAsText(file);
+    });
+
+    window.addEventListener("load", () => {
+      window.setTimeout(loadDefaultGedcom, 100);
+    });
+
+  </script>
+</body>
+
+</html>
